@@ -14,6 +14,11 @@
   let sandboxLastEval = null;
   let sandboxActiveWeekSide = "A";
 
+  // Team Manager state
+  let managerReport = null;
+  let managerStreamScope = "cur";
+  let managerFaOptions = [];
+
   function esc(str) {
     return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
@@ -56,6 +61,9 @@
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `tab-${tabName}`);
     });
+    if (tabName === "manager" && appState && !managerReport) {
+      runTeamManager();
+    }
   }
 
   function getTeamById(rid) {
@@ -208,20 +216,24 @@
     const partnerSel = document.getElementById("finderPartner");
     const sbASel = document.getElementById("sandboxTeamA");
     const sbBSel = document.getElementById("sandboxTeamB");
+    const mgrSel = document.getElementById("managerTeamSelect");
 
     const leagueKey = `sleeper:${lg.league_id}:${lg.my_roster_id}`;
     const leagueChanged = mySel.dataset.leagueKey !== leagueKey;
     const curMy = leagueChanged ? lg.my_roster_id : (Number(mySel.value) || lg.my_roster_id);
+    const curMgr = leagueChanged ? lg.my_roster_id : (Number(mgrSel && mgrSel.value) || lg.my_roster_id);
     const curPartner = leagueChanged ? "" : partnerSel.value;
 
     mySel.innerHTML = "";
     partnerSel.innerHTML = `<option value="">All ${lg.total_rosters - 1} League Partners</option>`;
     sbASel.innerHTML = "";
     sbBSel.innerHTML = "";
+    if (mgrSel) mgrSel.innerHTML = "";
 
     sortedTeams.forEach((t) => {
       const label = `${t.team_name} (${t.wins}-${t.losses}, Champ ${t.champ_pct.toFixed(1)}%)`;
-      [mySel, sbASel, sbBSel].forEach((sel) => {
+      [mySel, sbASel, sbBSel, mgrSel].forEach((sel) => {
+        if (!sel) return;
         const opt = document.createElement("option");
         opt.value = String(t.roster_id);
         opt.textContent = label;
@@ -235,6 +247,7 @@
 
     mySel.dataset.leagueKey = leagueKey;
     mySel.value = String(curMy);
+    if (mgrSel) mgrSel.value = String(curMgr);
     if (curPartner && Number(curPartner) !== Number(curMy)) {
       partnerSel.value = curPartner;
     }
@@ -1118,9 +1131,334 @@
     `;
   }
 
+  // TEAM MANAGER (ADD/DROP & STREAMERS)
+  function populateCustomAddSelectOnly() {
+    const posF = document.getElementById("customAddPosFilter").value;
+    const addSel = document.getElementById("customAddSelect");
+    const prevVal = addSel.value;
+    const list = managerFaOptions.filter((p) => posF === "ALL" || p.position === posF);
+    addSel.innerHTML = "";
+    list.forEach((p) => {
+      const opt = document.createElement("option");
+      opt.value = p.player_id;
+      const inj = p.injury_status ? ` [${p.injury_status}]` : "";
+      opt.textContent = `${p.full_name} (${p.position}, ${p.team}${inj}) · Wk ${p.cur_wk_pts.toFixed(1)} / ROS ${p.ros_pts.toFixed(0)}`;
+      addSel.appendChild(opt);
+    });
+    if (prevVal && list.some((p) => p.player_id === prevVal)) {
+      addSel.value = prevVal;
+    }
+  }
+
+  function populateCustomAddDropPickers() {
+    if (!managerReport) return;
+    populateCustomAddSelectOnly();
+    const dropSel = document.getElementById("customDropSelect");
+    dropSel.innerHTML = `<option value="none">(Free Add / Open IR Slot)</option>`;
+    (managerReport.drop_candidates || []).forEach((d) => {
+      const opt = document.createElement("option");
+      opt.value = d.player_id;
+      const roleNote = d.role_label ? ` · ${d.role_label}` : "";
+      opt.textContent = `${d.full_name} (${d.position}, Loss -${d.loss_ros_pts.toFixed(1)} ROS / FC ${Math.round(d.fc_value)}${roleNote})`;
+      dropSel.appendChild(opt);
+    });
+    const hasFreeIr = (managerReport.open_ir_slots || 0) > 0 && (managerReport.ir_alerts || []).some((a) => a.type === "move_to_ir");
+    if (!hasFreeIr && managerReport.recommended_drop) {
+      dropSel.value = managerReport.recommended_drop.player_id;
+    } else {
+      dropSel.value = "none";
+    }
+  }
+
+  function renderStreamersTables() {
+    if (!managerReport) return;
+    const scopeData = managerStreamScope === "next" ? managerReport.streamers_next_week : managerReport.streamers_this_week;
+    const wkNum = managerStreamScope === "next" ? managerReport.next_week : managerReport.current_week;
+    const recDropId = managerReport.recommended_drop ? managerReport.recommended_drop.player_id : "none";
+
+    function buildRows(items) {
+      if (!wkNum || !items || !items.length) {
+        return `<tr><td colspan="6" style="text-align:center;color:var(--text-dim);padding:18px;">${wkNum ? `No free agents beat your current Wk ${wkNum} optimal starters.` : "No remaining future week after Week 17."}</td></tr>`;
+      }
+      return items
+        .map(
+          (r) => `
+            <tr>
+              <td class="left"><span class="pos-pill pos-${esc(r.position)}">${esc(r.position)}</span> <strong>${esc(r.full_name)}</strong> <span style="font-size:11px;color:var(--text-dim);">${esc(r.team)}</span></td>
+              <td>${esc(r.slot)}</td>
+              <td><strong>${r.wk_proj_pts.toFixed(1)}</strong></td>
+              <td class="pos-delta">+${r.d_wk_pts.toFixed(1)}</td>
+              <td class="left" style="font-size:12px;color:var(--text-muted);">${esc(r.replaces_name)}</td>
+              <td><button type="button" class="btn btn-sm btn-secondary" data-sim-add="${esc(r.player_id)}" data-sim-drop="${esc(recDropId)}">Sim</button></td>
+            </tr>
+          `
+        )
+        .join("");
+    }
+
+    const headHtml = `<thead><tr><th class="left">Free Agent</th><th>Slot</th><th>Wk ${wkNum || ""} Pts</th><th>Gain</th><th class="left">Replaces Starter</th><th></th></tr></thead>`;
+    document.getElementById("skillStreamersTable").innerHTML = headHtml + `<tbody>${buildRows(scopeData ? scopeData.skill : [])}</tbody>`;
+    document.getElementById("kdStreamersTable").innerHTML = headHtml + `<tbody>${buildRows(scopeData ? scopeData.kd : [])}</tbody>`;
+  }
+
+  function renderTeamManager() {
+    if (!managerReport) return;
+    const rep = managerReport;
+    document.getElementById("managerSubtitle").textContent =
+      `${rep.team_name} · Week ${rep.current_week} Advisor · ${rep.open_ir_slots} Open IR Slots · Computed in ${rep.elapsed_ms} ms`;
+
+    const alertsEl = document.getElementById("managerAlerts");
+    alertsEl.innerHTML = (rep.ir_alerts || [])
+      .map(
+        (a) => `
+          <div class="alert-banner ${a.severity === "high" ? "alert-high" : "alert-info"}">
+            <span>${esc(a.message)}</span>
+            <span class="pill-tag">${esc(a.injury_status)}</span>
+          </div>
+        `
+      )
+      .join("");
+
+    const cm = rep.current_matchup;
+    const useMed = Boolean(appState && appState.league && appState.league.use_median_scoring);
+    const oddsHtml =
+      cm.phase === "Playoff"
+        ? `
+          <div class="kpi-box"><div class="kpi-label">1st-Rd Bye %</div><div class="kpi-val">${cm.bye_pct.toFixed(1)}%</div></div>
+          <div class="kpi-box"><div class="kpi-label">Semis %</div><div class="kpi-val">${cm.semis_pct.toFixed(1)}%</div></div>
+          <div class="kpi-box"><div class="kpi-label">Finals %</div><div class="kpi-val">${cm.finals_pct.toFixed(1)}%</div></div>
+          <div class="kpi-box"><div class="kpi-label">Champ %</div><div class="kpi-val" style="color:var(--green);">${cm.champ_pct.toFixed(2)}%</div></div>
+        `
+        : `
+          <div class="kpi-box"><div class="kpi-label">H2H Win %</div><div class="kpi-val">${cm.h2h_pct != null ? cm.h2h_pct.toFixed(1) + "%" : "—"}</div></div>
+          ${useMed ? `<div class="kpi-box"><div class="kpi-label">Median Win %</div><div class="kpi-val">${cm.med_pct != null ? cm.med_pct.toFixed(1) + "%" : "—"}</div></div>` : `<div class="kpi-box"><div class="kpi-label">Playoff %</div><div class="kpi-val">${cm.playoff_pct.toFixed(1)}%</div></div>`}
+          <div class="kpi-box"><div class="kpi-label">Exp Record</div><div class="kpi-val">${cm.exp_wins.toFixed(1)}-${cm.exp_losses.toFixed(1)}</div></div>
+          <div class="kpi-box"><div class="kpi-label">Champ %</div><div class="kpi-val" style="color:var(--green);">${cm.champ_pct.toFixed(2)}%</div></div>
+        `;
+    const starterPills = (cm.starters || [])
+      .map((s) => `<span class="pill-tag"><strong>${esc(s.slot)}</strong>: ${esc(s.full_name)} (${Number(s.points).toFixed(1)})</span>`)
+      .join("");
+
+    document.getElementById("managerMatchupCard").innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+        <div>
+          <h3 style="margin:0;font-size:15.5px;">Week ${cm.week} (${esc(cm.phase)}) &middot; vs ${esc(cm.opponent_name)}</h3>
+          <div style="font-size:12px;color:var(--text-muted);">Optimal Projected Lineup: <strong style="color:var(--accent);">${cm.projected_pts.toFixed(1)} pts</strong></div>
+        </div>
+        <span class="pill-tag">${esc(rep.team_name)}</span>
+      </div>
+      <div class="hero-kpis" style="margin-bottom:12px;">${oddsHtml}</div>
+      <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">Current Optimal Lineup</div>
+      <div class="starter-pill-grid">${starterPills}</div>
+    `;
+
+    const nextBtn = document.querySelector('#streamScopeToggle [data-scope="next"]');
+    if (nextBtn) {
+      nextBtn.disabled = rep.next_week == null;
+      if (rep.next_week == null && managerStreamScope === "next") {
+        managerStreamScope = "cur";
+      }
+      document.querySelectorAll("#streamScopeToggle button").forEach((b) => {
+        b.classList.toggle("btn-primary", b.dataset.scope === managerStreamScope);
+      });
+    }
+
+    populateCustomAddDropPickers();
+    renderStreamersTables();
+
+    const upEl = document.getElementById("rosUpgradesList");
+    const upgrades = rep.ros_upgrades || [];
+    if (!upgrades.length) {
+      upEl.innerHTML = `<div class="empty-state">No positive CRN permanent waiver upgrades found over your current active roster. Check Weekly Streamers above for spot starts.</div>`;
+    } else {
+      upEl.innerHTML = upgrades
+        .map((u) => {
+          const dropTxt = u.drop_player
+            ? `Drop <strong>${esc(u.drop_player.full_name)}</strong> (${esc(u.drop_player.position)}, ${u.drop_player.ppg.toFixed(1)} ppg)`
+            : `<strong style="color:var(--green);">Free IR Slot Add (No Drop)</strong>`;
+          const dropVal = u.drop_player ? u.drop_player.player_id : "none";
+          return `
+            <div class="upgrade-card">
+              <div class="upgrade-card-head">
+                <div>
+                  <span class="verdict-badge verdict-${esc(u.verdict_tier)}">${esc(u.verdict)}</span>
+                  <strong style="margin-left:8px;font-size:14.5px;">Add ${esc(u.add_player.full_name)} (${esc(u.add_player.position)}, ${esc(u.add_player.team)})</strong>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" data-sim-add="${esc(u.add_player.player_id)}" data-sim-drop="${esc(dropVal)}">Sim Move</button>
+              </div>
+              <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:8px;">
+                ${dropTxt} &middot; Starts in <strong>${u.weeks_started}</strong> sim week(s) &middot; Add PPG: <strong>${u.add_player.ppg.toFixed(1)}</strong>
+              </div>
+              ${u.ir_note ? `<div style="font-size:12px;color:#fde68a;margin-bottom:6px;">${esc(u.ir_note)}</div>` : ""}
+              <div style="display:flex;flex-wrap:wrap;gap:8px;font-size:12px;">
+                <span class="pill-tag">Champ: <strong class="${deltaClass(u.d_champ_pct, 0.001)}">${fmtSigned(u.d_champ_pct, 2, "%")}</strong></span>
+                <span class="pill-tag">PO: <strong class="${deltaClass(u.d_playoff_pct, 0.01)}">${fmtSigned(u.d_playoff_pct, 2, "%")}</strong></span>
+                <span class="pill-tag">ExpW: <strong class="${deltaClass(u.d_exp_wins, 0.005)}">${fmtSigned(u.d_exp_wins, 2)}</strong></span>
+                <span class="pill-tag">Wk ${rep.current_week}: <strong class="${deltaClass(u.d_cur_wk_pts, 0.05)}">${fmtSigned(u.d_cur_wk_pts, 1)}</strong></span>
+                <span class="pill-tag">ROS Optimal: <strong class="${deltaClass(u.d_total_pts, 0.1)}">${fmtSigned(u.d_total_pts, 1)} pts</strong></span>
+                <span class="pill-tag">PO Optimal: <strong class="${deltaClass(u.d_po_pts, 0.1)}">${fmtSigned(u.d_po_pts, 1)} pts</strong></span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    const dropRows = (rep.drop_candidates || [])
+      .map(
+        (d) => `
+          <tr>
+            <td class="left"><span class="pos-pill pos-${esc(d.position)}">${esc(d.position)}</span> <strong>${esc(d.full_name)}</strong> ${d.injury_status ? `<span class="injury-tag">${esc(d.injury_status)}</span>` : ""}</td>
+            <td>${d.cur_wk_pts.toFixed(1)}</td>
+            <td class="${d.loss_ros_pts > 0.1 ? "neg-delta" : "neu-delta"}">-${d.loss_ros_pts.toFixed(1)}</td>
+            <td>-${d.loss_po_pts.toFixed(1)}</td>
+            <td>${d.weeks_started}</td>
+            <td style="color:var(--accent);">${Math.round(d.fc_value).toLocaleString()}</td>
+            <td><span class="pill-tag">${esc(d.role_label)}</span></td>
+          </tr>
+        `
+      )
+      .join("");
+    document.getElementById("dropCandidatesTable").innerHTML = `
+      <thead><tr><th class="left">Player</th><th>Wk ${rep.current_week}</th><th>Loss ROS</th><th>Loss PO</th><th>Starts</th><th>FC Val</th><th>Role</th></tr></thead>
+      <tbody>${dropRows}</tbody>
+    `;
+  }
+
+  function renderCustomMoveResult(ev) {
+    const el = document.getElementById("customMoveResult");
+    const imp = ev.impact;
+    const useMed = Boolean(appState && appState.league && appState.league.use_median_scoring);
+    const dropTxt = ev.drop_player
+      ? `Drop <strong>${esc(ev.drop_player.full_name)}</strong> (${esc(ev.drop_player.position)})`
+      : `<strong style="color:var(--green);">Free IR / Open Slot</strong>`;
+
+    const weekRows = (ev.weekly || [])
+      .map((wk) => {
+        const lbl1 = wk.phase === "Playoff" && wk.prob_label ? `<span class="sub-prog">${esc(wk.prob_label)}</span>` : "";
+        const lbl2 = wk.phase === "Playoff" && wk.prob2_label ? `<span class="sub-prog">${esc(wk.prob2_label)}</span>` : "";
+        const h2hStr =
+          wk.base_h2h_pct != null
+            ? `${wk.base_h2h_pct.toFixed(1)}% &rarr; <strong>${wk.post_h2h_pct.toFixed(1)}%</strong> <span class="${deltaClass(wk.d_h2h_pct, 0.05)}">(${fmtSigned(wk.d_h2h_pct, 2, "%")})</span>${lbl1}`
+            : "—";
+        const showCol5 = (useMed || wk.phase === "Playoff") && wk.base_med_pct != null;
+        const medStr = showCol5
+          ? `${wk.base_med_pct.toFixed(1)}% &rarr; <strong>${wk.post_med_pct.toFixed(1)}%</strong> <span class="${deltaClass(wk.d_med_pct, 0.05)}">(${fmtSigned(wk.d_med_pct, 2, "%")})</span>${lbl2}`
+          : "—";
+        const addedTag = wk.added_player_started ? `<span class="pill-tag" style="color:var(--green);border-color:rgba(34,197,94,0.4);">STARTED</span>` : `<span class="pill-tag">BENCH</span>`;
+        return `
+          <tr>
+            <td class="left"><strong>Wk ${wk.week}</strong> <span class="pill-tag">${esc(wk.phase)}</span></td>
+            <td class="left">${esc(wk.opponent_name)}</td>
+            <td>${wk.base_pts.toFixed(1)} &rarr; <strong>${wk.post_pts.toFixed(1)}</strong> <span class="${deltaClass(wk.d_pts, 0.05)}">(${fmtSigned(wk.d_pts, 1)})</span></td>
+            <td>${h2hStr}</td>
+            <td>${medStr}</td>
+            <td>${addedTag}</td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    el.innerHTML = `
+      <div style="border-top:1px solid var(--border);padding-top:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <strong>Add ${esc(ev.add_player.full_name)} (${esc(ev.add_player.position)})</strong> &harr; ${dropTxt}
+            ${ev.ir_note ? `<div style="font-size:12px;color:#fde68a;margin-top:2px;">${esc(ev.ir_note)}</div>` : ""}
+          </div>
+          <span class="pill-tag">ROS Opt: <strong class="${deltaClass(imp.d_total_pts, 0.1)}">${fmtSigned(imp.d_total_pts, 1)}</strong> · Full-Str PPG: <strong class="${deltaClass(imp.d_full_ppg, 0.01)}">${fmtSigned(imp.d_full_ppg, 2)}</strong></span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;font-size:12px;">
+          <span class="pill-tag">Playoffs: <strong class="${deltaClass(imp.d_playoff_pct, 0.01)}">${imp.base_playoff_pct.toFixed(1)}% &rarr; ${imp.post_playoff_pct.toFixed(1)}% (${fmtSigned(imp.d_playoff_pct, 2, "%")})</strong></span>
+          <span class="pill-tag">Semis: <strong class="${deltaClass(imp.d_semis_pct, 0.01)}">${imp.base_semis_pct.toFixed(1)}% &rarr; ${imp.post_semis_pct.toFixed(1)}% (${fmtSigned(imp.d_semis_pct, 2, "%")})</strong></span>
+          <span class="pill-tag">Finals: <strong class="${deltaClass(imp.d_finals_pct, 0.01)}">${imp.base_finals_pct.toFixed(1)}% &rarr; ${imp.post_finals_pct.toFixed(1)}% (${fmtSigned(imp.d_finals_pct, 2, "%")})</strong></span>
+          <span class="pill-tag">Champ: <strong class="${deltaClass(imp.d_champ_pct, 0.001)}">${imp.base_champ_pct.toFixed(2)}% &rarr; ${imp.post_champ_pct.toFixed(2)}% (${fmtSigned(imp.d_champ_pct, 2, "%")})</strong></span>
+          <span class="pill-tag">ExpW: <strong class="${deltaClass(imp.d_exp_wins, 0.005)}">${fmtSigned(imp.d_exp_wins, 2)}</strong></span>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="left">Week</th>
+                <th class="left">Opponent</th>
+                <th>Opt Pts</th>
+                <th>H2H / Round Adv %</th>
+                <th>${useMed ? "Median / Stage %" : "Playoff Stage %"}</th>
+                <th>Usage</th>
+              </tr>
+            </thead>
+            <tbody>${weekRows}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  async function evaluateCustomMove(addPidOverride = null, dropPidOverride = undefined) {
+    if (!appState) return;
+    const rid = Number(document.getElementById("managerTeamSelect").value || appState.league.my_roster_id);
+    const addPid = addPidOverride || document.getElementById("customAddSelect").value;
+    const dropPid = dropPidOverride !== undefined ? dropPidOverride : document.getElementById("customDropSelect").value;
+    const resEl = document.getElementById("customMoveResult");
+    if (!addPid) {
+      resEl.innerHTML = `<div class="empty-state">Select a free agent to simulate.</div>`;
+      return;
+    }
+    resEl.innerHTML = `<div class="empty-state"><div class="loading-pulse"><span class="spinner"></span>Running 5,000 CRN add/drop simulations...</div></div>`;
+    try {
+      const ev = await apiJson("/api/manager/evaluate", {
+        method: "POST",
+        body: JSON.stringify({
+          session_key: activeSessionKey,
+          league_id: appState.league.league_id,
+          username: currentUser.username,
+          user_id: currentUser.user_id,
+          my_roster_id: rid,
+          add_player_id: addPid,
+          drop_player_id: dropPid === "none" ? null : dropPid,
+        }),
+      });
+      renderCustomMoveResult(ev);
+    } catch (err) {
+      resEl.innerHTML = `<div class="empty-state" style="color:#fda4af;">Simulation error: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function runTeamManager() {
+    if (!appState) return;
+    const btn = document.getElementById("refreshManagerBtn");
+    const rid = Number(document.getElementById("managerTeamSelect").value || appState.league.my_roster_id);
+    btn.disabled = true;
+    document.getElementById("managerAlerts").innerHTML = "";
+    document.getElementById("managerMatchupCard").innerHTML = `<div class="empty-state"><div class="loading-pulse"><span class="spinner"></span>Scanning free agents, DEF/K streamers, and running CRN simulations...</div></div>`;
+    try {
+      const rep = await apiJson("/api/manager/analyze", {
+        method: "POST",
+        body: JSON.stringify({
+          session_key: activeSessionKey,
+          league_id: appState.league.league_id,
+          username: currentUser.username,
+          user_id: currentUser.user_id,
+          my_roster_id: rid,
+          max_ros_moves: 15,
+        }),
+      });
+      managerReport = rep;
+      managerFaOptions = rep.fa_options || [];
+      renderTeamManager();
+    } catch (err) {
+      document.getElementById("managerMatchupCard").innerHTML = `<div class="empty-state" style="color:#fda4af;">Team Manager failed: ${esc(err.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function applyState(state) {
     appState = state;
     activeSessionKey = state.session_key || null;
+    managerReport = null;
+    const cmRes = document.getElementById("customMoveResult");
+    if (cmRes) cmRes.innerHTML = "";
     if (state.user) {
       currentUser.user_id = state.user.user_id || currentUser.user_id;
       currentUser.username = state.user.username || currentUser.username;
@@ -1132,6 +1470,10 @@
     renderSandboxRosters();
     renderStandingsAndHeatmap();
     renderValuesAndArbitrage();
+    const mgrPanel = document.getElementById("tab-manager");
+    if (mgrPanel && mgrPanel.classList.contains("active")) {
+      runTeamManager();
+    }
   }
 
   async function lookupUserLeagues(usernameInput, preferredLeagueId = null, forceRefresh = false) {
@@ -1446,6 +1788,39 @@
   });
   document.getElementById("teamModal").addEventListener("click", (e) => {
     if (e.target.id === "teamModal") document.getElementById("teamModal").classList.remove("open");
+  });
+
+  // Team Manager events
+  document.getElementById("managerTeamSelect").addEventListener("change", () => {
+    managerReport = null;
+    document.getElementById("customMoveResult").innerHTML = "";
+    runTeamManager();
+  });
+  document.getElementById("refreshManagerBtn").addEventListener("click", () => {
+    runTeamManager();
+  });
+  document.getElementById("customAddPosFilter").addEventListener("change", populateCustomAddSelectOnly);
+  document.getElementById("evalCustomMoveBtn").addEventListener("click", () => evaluateCustomMove());
+  document.getElementById("streamScopeToggle").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-scope]");
+    if (!btn || btn.disabled) return;
+    managerStreamScope = btn.dataset.scope;
+    document.querySelectorAll("#streamScopeToggle button").forEach((b) => {
+      b.classList.toggle("btn-primary", b.dataset.scope === managerStreamScope);
+    });
+    renderStreamersTables();
+  });
+  document.getElementById("tab-manager").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sim-add]");
+    if (!btn) return;
+    const addPid = btn.dataset.simAdd;
+    const dropPid = btn.dataset.simDrop || "none";
+    document.getElementById("customAddPosFilter").value = "ALL";
+    populateCustomAddSelectOnly();
+    document.getElementById("customAddSelect").value = addPid;
+    document.getElementById("customDropSelect").value = dropPid;
+    document.getElementById("customMoveCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    evaluateCustomMove(addPid, dropPid);
   });
 
   // Arbitrage filters

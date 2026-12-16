@@ -42,6 +42,7 @@
   <main class="main-container">
     <nav class="nav-tabs" id="mainTabs">
       <button class="nav-tab active" data-tab="finder">Trade Finder</button>
+      <button class="nav-tab" data-tab="manager">Team Manager (Add/Drops)</button>
       <button class="nav-tab" data-tab="sandbox">Trade Sandbox &amp; Weekly Matchups</button>
       <button class="nav-tab" data-tab="standings">Standings, Odds &amp; Heatmap</button>
       <button class="nav-tab" data-tab="values">Player Values, Waivers &amp; Arbitrage</button>
@@ -163,6 +164,104 @@
       <div class="telemetry-strip" id="finderTelemetry" style="display:none;"></div>
       <div class="trades-list" id="finderResults">
         <div class="empty-state">Checking session...</div>
+      </div>
+    </section>
+
+    <!-- TAB 1B: TEAM MANAGER (ADD/DROP & STREAMERS) -->
+    <section class="tab-panel" id="tab-manager">
+      <div class="card" style="margin-bottom:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h3 style="margin:0;font-size:16px;">Team Management &middot; Recommended &amp; Simulated Add / Drops</h3>
+            <div style="font-size:12px;color:var(--text-muted);" id="managerSubtitle">CRN-verified permanent waiver upgrades, spot-start streamers (including DEF/K), open-IR pickups, and roster drop vulnerability.</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select id="managerTeamSelect" style="background:var(--bg-input);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:7px 10px;font-size:13px;"></select>
+            <button type="button" class="btn btn-primary" id="refreshManagerBtn">Refresh Add/Drop Advisor</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="managerAlerts"></div>
+
+      <div class="grid-2-equal">
+        <div class="card" id="managerMatchupCard">
+          <div class="empty-state">Click &ldquo;Team Manager (Add/Drops)&rdquo; to load weekly matchup &amp; waiver scan...</div>
+        </div>
+        <div class="card" id="customMoveCard">
+          <h3 style="margin:0 0 6px;font-size:15.5px;">Custom Add / Drop CRN Simulator</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;">Test any free agent pickup against any roster drop (or Free IR Add) across 5,000 remaining-season &amp; playoff CRN simulations.</div>
+          <div class="filters-grid">
+            <div class="form-field">
+              <label for="customAddPosFilter">Position Filter</label>
+              <select id="customAddPosFilter">
+                <option value="ALL">All Positions</option>
+                <option value="QB">QB</option>
+                <option value="RB">RB</option>
+                <option value="WR">WR</option>
+                <option value="TE">TE</option>
+                <option value="K">K</option>
+                <option value="DEF">DEF</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="customAddSelect">Add Free Agent</label>
+              <select id="customAddSelect"></select>
+            </div>
+            <div class="form-field">
+              <label for="customDropSelect">Drop Roster Player</label>
+              <select id="customDropSelect">
+                <option value="none">(Free Add / Open IR Slot)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:12px;display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-primary" id="evalCustomMoveBtn">Simulate Add/Drop (5,000 CRN)</button>
+          </div>
+          <div id="customMoveResult" style="margin-top:14px;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <div>
+            <h3 style="margin:0;font-size:15.5px;">Weekly Spot-Start Streamers (Lineup Upgrades Only)</h3>
+            <div style="font-size:12px;color:var(--text-muted);">Only lists healthy free agents who beat your current optimal starter for that week. Click <strong>Sim</strong> to run full 5,000-sim odds.</div>
+          </div>
+          <div style="display:flex;gap:6px;" id="streamScopeToggle">
+            <button type="button" class="btn btn-sm btn-primary" data-scope="cur">This Week</button>
+            <button type="button" class="btn btn-sm" data-scope="next">Next Week</button>
+          </div>
+        </div>
+        <div class="grid-2-equal" style="margin-bottom:0;">
+          <div>
+            <div style="font-size:12px;font-weight:700;color:var(--accent);margin-bottom:6px;">TOP SKATER / SKILL STREAMERS (QB / RB / WR / TE)</div>
+            <div class="data-table-wrap" style="max-height:360px;overflow-y:auto;">
+              <table class="data-table" id="skillStreamersTable"></table>
+            </div>
+          </div>
+          <div>
+            <div style="font-size:12px;font-weight:700;color:#d8b4fe;margin-bottom:6px;">TOP DEF / K STREAMERS</div>
+            <div class="data-table-wrap" style="max-height:360px;overflow-y:auto;">
+              <table class="data-table" id="kdStreamersTable"></table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2-equal">
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:15.5px;">CRN-Verified Permanent ROS Add / Drop Upgrades</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Highest Championship %, Playoff %, and Expected-Win waiver moves verified across 5,000 CRN sims.</div>
+          <div id="rosUpgradesList" style="display:flex;flex-direction:column;gap:10px;"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:15.5px;">Roster Drop Vulnerability (Lowest Marginal Starter Loss)</h3>
+          <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">Optimal lineup points lost across remaining weeks if dropped (safest drops listed first).</div>
+          <div class="data-table-wrap" style="max-height:520px;overflow-y:auto;">
+            <table class="data-table" id="dropCandidatesTable"></table>
+          </div>
+        </div>
       </div>
     </section>
 

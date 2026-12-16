@@ -516,3 +516,17 @@ def fast_reevaluate_trade(
     mod_matrix[:, :, idx_b] = new_scores_b
     tracked = [idx_a, idx_b] if track_weekly_for_both else []
     return run_league_simulation(mod_matrix, sim_ctx, track_weekly_for_indices=tracked)
+
+
+def fast_reevaluate_single_team(
+    baseline_team_matrix: np.ndarray,
+    team_idx: int,
+    new_scores: np.ndarray,
+    sim_ctx: SimulationContext,
+    track_weekly: bool = True,
+) -> Dict[str, Any]:
+    """Clone baseline team score matrix for 1 team (e.g. add/drop move) and re-run 5,000 CRN sims."""
+    mod_matrix = baseline_team_matrix.copy()
+    mod_matrix[:, :, team_idx] = new_scores
+    tracked = [team_idx] if track_weekly else []
+    return run_league_simulation(mod_matrix, sim_ctx, track_weekly_for_indices=tracked)

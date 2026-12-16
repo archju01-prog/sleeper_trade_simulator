@@ -34,6 +34,7 @@ from .sleeper import (
     fetch_players_master,
     lookup_user_leagues,
 )
+from .team_manager import analyze_team_management, evaluate_custom_add_drop
 from .trade_finder import (
     _analytical_team_metrics,
     _compute_deterministic_profile,
@@ -792,6 +793,51 @@ class EvaluateTradeHandler(BaseAPIHandler):
             self.write_json({"error": str(exc)}, status=400)
 
 
+class ManagerAnalyzeHandler(BaseAPIHandler):
+    async def post(self) -> None:
+        body = self.parse_body()
+        try:
+            loop = asyncio.get_event_loop()
+            session = await loop.run_in_executor(_EXECUTOR, _resolve_request_session, body)
+            my_rid = int(body.get("my_roster_id") or session["league_info"]["my_roster_id"])
+            max_moves = int(body.get("max_ros_moves") or 15)
+            result = await loop.run_in_executor(
+                _EXECUTOR,
+                analyze_team_management,
+                session,
+                my_rid,
+                max_moves,
+            )
+            self.write_json(result)
+        except Exception as exc:
+            logger.exception("Error in POST /api/manager/analyze")
+            self.write_json({"error": str(exc)}, status=400)
+
+
+class ManagerEvaluateHandler(BaseAPIHandler):
+    async def post(self) -> None:
+        body = self.parse_body()
+        try:
+            loop = asyncio.get_event_loop()
+            session = await loop.run_in_executor(_EXECUTOR, _resolve_request_session, body)
+            my_rid = int(body.get("my_roster_id") or session["league_info"]["my_roster_id"])
+            add_pid = str(body.get("add_player_id") or "").strip()
+            drop_raw = body.get("drop_player_id")
+            drop_pid = str(drop_raw).strip() if drop_raw not in (None, "", "none", "null") else None
+            result = await loop.run_in_executor(
+                _EXECUTOR,
+                evaluate_custom_add_drop,
+                session,
+                my_rid,
+                add_pid,
+                drop_pid,
+            )
+            self.write_json(result)
+        except Exception as exc:
+            logger.exception("Error in POST /api/manager/evaluate")
+            self.write_json({"error": str(exc)}, status=400)
+
+
 class NoCacheStaticFileHandler(tornado.web.StaticFileHandler):
     def set_extra_headers(self, path: str) -> None:
         self.set_header("Cache-Control", "no-store")
@@ -806,6 +852,8 @@ def make_app() -> tornado.web.Application:
             (r"/api/sync", SyncHandler),
             (r"/api/trades/find", FindTradesHandler),
             (r"/api/trades/evaluate", EvaluateTradeHandler),
+            (r"/api/manager/analyze", ManagerAnalyzeHandler),
+            (r"/api/manager/evaluate", ManagerEvaluateHandler),
             (r"/static/(.*)", NoCacheStaticFileHandler, {"path": str(FRONTEND_DIR)}),
         ]
     )
