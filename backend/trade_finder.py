@@ -857,8 +857,20 @@ def evaluate_custom_trade(
     if roster_a_id == roster_b_id:
         raise ValueError("Cannot trade with the same team.")
 
+    send_a_ids = list(dict.fromkeys(str(p) for p in (send_a_ids or [])))
+    send_b_ids = list(dict.fromkeys(str(p) for p in (send_b_ids or [])))
+    if not send_a_ids or not send_b_ids:
+        raise ValueError("Both sides of the trade must include at least one player.")
+
     team_a = teams_by_rid[roster_a_id]
     team_b = teams_by_rid[roster_b_id]
+    team_a_set = set(team_a.get("players") or [])
+    team_b_set = set(team_b.get("players") or [])
+    missing_a = [pid for pid in send_a_ids if pid not in team_a_set]
+    missing_b = [pid for pid in send_b_ids if pid not in team_b_set]
+    if missing_a or missing_b:
+        raise ValueError("One or more selected players are not on the specified team rosters.")
+
     idx_a = sim_ctx.roster_id_to_idx[roster_a_id]
     idx_b = sim_ctx.roster_id_to_idx[roster_b_id]
 

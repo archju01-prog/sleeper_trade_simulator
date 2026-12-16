@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Set
 import httpx
 
 from .cache import get_cached, get_cached_timestamp, set_cached
+from .lineup import INJURED_OUT_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,9 @@ def compute_waiver_calibration(
         pos = str(pinfo.get("position") or "")
         if pos not in skill_positions:
             continue
+        inj_st = str(pinfo.get("injury_status") or "").strip().upper()
+        if inj_st in INJURED_OUT_STATUSES:
+            continue
         ros = ros_totals.get(pid)
         if not ros:
             continue
@@ -204,11 +208,16 @@ def compute_waiver_calibration(
         if pos in unrostered_by_pos and pid in weekly_projections:
             unrostered_by_pos[pos].append(pid)
 
+    cur_week = sim_weeks[0] if sim_weeks else None
     for pos in all_positions:
         pids_for_pos = unrostered_by_pos[pos]
         for w in sim_weeks:
             vals: List[float] = []
             for pid in pids_for_pos:
+                if w == cur_week:
+                    inj_st = str((players_master.get(pid) or {}).get("injury_status") or "").strip().upper()
+                    if inj_st in INJURED_OUT_STATUSES:
+                        continue
                 pts = weekly_projections.get(pid, {}).get(w, 0.0)
                 if pts > 0.0:
                     vals.append(pts)

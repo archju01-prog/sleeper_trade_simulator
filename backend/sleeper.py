@@ -565,28 +565,27 @@ def fetch_league_data(
     # Determine current week to begin remaining simulation
     league_season = str(league.get("season") or nfl_state["season"])
     state_week = int(nfl_state.get("display_week") or nfl_state.get("week") or 1)
+    if league_season == str(nfl_state["season"]) and nfl_state["season_type"] == "regular":
+        last_done = max(completed_weeks) if completed_weeks else 0
+        # Only advance past state_week if virtually all teams (>85%) have meaningful points recorded
+        if state_week in completed_weeks and state_week < 17:
+            wk_pts = [float(m.get("points") or 0.0) for m in matchups_raw_by_week.get(state_week, [])]
+            if len(wk_pts) >= total_rosters and sum(1 for p in wk_pts if p > 55.0) >= max(1, int(total_rosters * 0.85)):
+                natural_current_week = state_week + 1
+            else:
+                natural_current_week = state_week
+        else:
+            natural_current_week = max(state_week, last_done + 1)
+    elif completed_weeks:
+        natural_current_week = min(17, max(completed_weeks) + 1)
+    else:
+        natural_current_week = 1
+
+    natural_current_week = max(1, min(17, natural_current_week))
     if start_week_override is not None:
         current_week = max(1, min(17, int(start_week_override)))
     else:
-        # Infer from completed weeks if state_week is ahead/behind or league is from an earlier season
-        if league_season == str(nfl_state["season"]) and nfl_state["season_type"] == "regular":
-            last_done = max(completed_weeks) if completed_weeks else 0
-            # If state_week already has full points recorded, start at next week; else state_week
-            if state_week in completed_weeks and state_week < 17:
-                # Check if matchup points look final (most teams scored > 40)
-                wk_pts = [float(m.get("points") or 0.0) for m in matchups_raw_by_week.get(state_week, [])]
-                if len(wk_pts) >= total_rosters and sum(1 for p in wk_pts if p > 40.0) >= total_rosters // 2:
-                    current_week = state_week + 1
-                else:
-                    current_week = state_week
-            else:
-                current_week = max(state_week, last_done + 1)
-        elif completed_weeks:
-            current_week = min(17, max(completed_weeks) + 1)
-        else:
-            current_week = 1
-
-    current_week = max(1, min(17, current_week))
+        current_week = natural_current_week
 
     roster_ids = [int(r["roster_id"]) for r in (rosters_raw or [])]
     unscheduled_weeks = [w for w in reg_weeks if w not in schedule_by_week]
@@ -656,14 +655,77 @@ def fetch_league_data(
     if my_roster_id is None and teams:
         my_roster_id = teams[0]["roster_id"]
 
-    # Determine median scoring flag
+    # Determine median scoring flag before any historical standings rollback
     use_median = league_average_match if use_median_override is None else bool(use_median_override)
     if use_median_override is None and not use_median:
         # Check if total recorded wins across teams exceeds total H2H games played (~2x), indicating median scoring
         total_recorded_games = sum(t["wins"] + t["losses"] + t["ties"] for t in teams)
-        completed_reg = len([w for w in completed_weeks if w < current_week])
+        completed_reg = len([w for w in completed_weeks if w < natural_current_week])
         if completed_reg > 0 and total_recorded_games >= int(1.6 * total_rosters * completed_reg):
             use_median = True
+
+    # If overriding start_week to an earlier week, reconstruct exact standings prior to start_week
+    # so re-simulating completed weeks never double-counts games or PF.
+    if start_week_override is not None and current_week < natural_current_week:
+        hist_wins: Dict[int, int] = {t["roster_id"]: 0 for t in teams}
+        hist_losses: Dict[int, int] = {t["roster_id"]: 0 for t in teams}
+        hist_ties: Dict[int, int] = {t["roster_id"]: 0 for t in teams}
+        hist_pf: Dict[int, float] = {t["roster_id"]: 0.0 for t in teams}
+        hist_pa: Dict[int, float] = {t["roster_id"]: 0.0 for t in teams}
+        cutoff_w = min(current_week, playoff_week_start)
+        for w in completed_weeks:
+            if not (1 <= w < cutoff_w):
+                continue
+            wk_ms = matchups_raw_by_week.get(w) or []
+            pts_by_rid: Dict[int, float] = {}
+            by_mid_w: Dict[Any, List[Tuple[int, float]]] = {}
+            for m in wk_ms:
+                rid_m = m.get("roster_id")
+                mid_m = m.get("matchup_id")
+                if rid_m is None:
+                    continue
+                r_int = int(rid_m)
+                p_val = float(m.get("points") or 0.0)
+                pts_by_rid[r_int] = p_val
+                if mid_m is not None:
+                    by_mid_w.setdefault(mid_m, []).append((r_int, p_val))
+            for mid_m, pair in by_mid_w.items():
+                if len(pair) != 2:
+                    continue
+                (r1, p1), (r2, p2) = pair
+                hist_pf[r1] = hist_pf.get(r1, 0.0) + p1
+                hist_pa[r1] = hist_pa.get(r1, 0.0) + p2
+                hist_pf[r2] = hist_pf.get(r2, 0.0) + p2
+                hist_pa[r2] = hist_pa.get(r2, 0.0) + p1
+                if p1 > p2:
+                    hist_wins[r1] += 1
+                    hist_losses[r2] += 1
+                elif p2 > p1:
+                    hist_wins[r2] += 1
+                    hist_losses[r1] += 1
+                else:
+                    hist_ties[r1] += 1
+                    hist_ties[r2] += 1
+            if use_median and len(pts_by_rid) >= 2:
+                s_pts = sorted(pts_by_rid.values())
+                n_pts = len(s_pts)
+                med = (s_pts[n_pts // 2 - 1] + s_pts[n_pts // 2]) / 2.0 if n_pts % 2 == 0 else s_pts[n_pts // 2]
+                for r_int, p_val in pts_by_rid.items():
+                    if r_int not in hist_wins:
+                        continue
+                    if p_val > med:
+                        hist_wins[r_int] += 1
+                    elif p_val < med:
+                        hist_losses[r_int] += 1
+                    else:
+                        hist_ties[r_int] += 1
+        for t in teams:
+            rid_t = t["roster_id"]
+            t["wins"] = hist_wins[rid_t]
+            t["losses"] = hist_losses[rid_t]
+            t["ties"] = hist_ties[rid_t]
+            t["points_for"] = round(hist_pf[rid_t], 2)
+            t["points_against"] = round(hist_pa[rid_t], 2)
 
     return {
         "league_id": str(league_id),
@@ -672,6 +734,8 @@ def fetch_league_data(
         "status": str(league.get("status") or ""),
         "nfl_state": nfl_state,
         "current_week": current_week,
+        "natural_current_week": natural_current_week,
+        "start_week_override": start_week_override,
         "completed_weeks": completed_weeks,
         "total_rosters": total_rosters,
         "playoff_week_start": playoff_week_start,

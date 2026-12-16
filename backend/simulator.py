@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
-from .lineup import parse_starter_slots, solve_weekly_lineup
+from .lineup import INJURED_OUT_STATUSES, parse_starter_slots, solve_weekly_lineup
 
 POS_VARIANCE_PARAMS: Dict[str, Tuple[float, float]] = {
     "QB": (0.34, 2.8),
@@ -67,10 +67,19 @@ class SimulationContext:
         self.players_master = players_master
         self.raw_weekly_projections = weekly_projections
 
-        # Apply bye-week credit so single regular-season byes don't artificially inflate bye-swap trades
+        natural_current_week = int(league_info.get("natural_current_week") or self.current_week)
+        start_override = league_info.get("start_week_override")
+        apply_current_injuries = (start_override is None) or (self.current_week == natural_current_week)
+
+        # Apply current-week OUT/IR zeroing and bye-week credit so single regular-season byes
+        # don't artificially inflate bye-swap trades while currently OUT/IR players score 0 now.
         effective_proj: Dict[str, Dict[int, float]] = {}
         for pid, wk_map in weekly_projections.items():
             eff_map = dict(wk_map)
+            inj_st = str((players_master.get(pid) or {}).get("injury_status") or "").strip().upper()
+            is_out_now = apply_current_injuries and (inj_st in INJURED_OUT_STATUSES)
+            if is_out_now:
+                eff_map[self.current_week] = 0.0
             if self.bye_week_credit > 0.0 and ros_totals:
                 ros = ros_totals.get(pid) or {}
                 bye_weeks = ros.get("bye_weeks") or []
@@ -78,6 +87,8 @@ class SimulationContext:
                 if bye_weeks and ppg > 0.0:
                     imputed = round(self.bye_week_credit * ppg, 3)
                     for bw in bye_weeks:
+                        if is_out_now and bw == self.current_week:
+                            continue
                         if bw in self.week_to_idx:
                             eff_map[bw] = imputed
             effective_proj[pid] = eff_map
@@ -333,8 +344,12 @@ def _simulate_playoffs(
         champ = np.where(sc_ch[sim_idx, sf1_win] >= sc_ch[sim_idx, sf2_win], sf1_win, sf2_win)
         won_champ[sim_idx, champ] = True
 
-    elif playoff_teams == 4 and len(po_weeks) >= 2:
+    elif playoff_teams in (4, 6, 8) and len(po_weeks) == 2:
+        # Mid-playoff entry at Semifinals (4 teams left: top 4 seeds advance into Semis)
         s1, s2, s3, s4 = [order[:, k] for k in range(4)]
+        if playoff_teams == 6:
+            first_round_bye[sim_idx, s1] = True
+            first_round_bye[sim_idx, s2] = True
         for s in (s1, s2, s3, s4):
             made_semis[sim_idx, s] = True
         sc_sf = get_scores(0)
@@ -370,6 +385,9 @@ def _simulate_playoffs(
 
     else:
         # Generic 2-team final fallback
+        if playoff_teams == 6 and num_teams >= 2:
+            first_round_bye[sim_idx, order[:, 0]] = True
+            first_round_bye[sim_idx, order[:, 1]] = True
         for k in range(min(4, playoff_teams)):
             made_semis[sim_idx, order[:, k]] = True
         s1, s2 = order[:, 0], order[:, 1]
@@ -424,15 +442,15 @@ def run_league_simulation(
                 h2h_opponents[idx_j][w] = sim_ctx.idx_to_roster_id[idx_i]
 
         # League Median Scoring (top half beats weekly median)
-        med = np.median(scores, axis=1, keepdims=True)
-        med_win = scores > med
         if sim_ctx.use_median_scoring:
+            med = np.median(scores, axis=1, keepdims=True)
+            med_win = scores > med
             sim_wins += med_win.astype(np.float32)
-        for idx in tracked:
-            med_win_probs[idx][w] = round(float(np.mean(med_win[:, idx])) * 100.0, 2)
+            for idx in tracked:
+                med_win_probs[idx][w] = round(float(np.mean(med_win[:, idx])) * 100.0, 2)
 
-    # Seed playoffs by total wins + Points For tiebreaker
-    ranking_key = sim_wins + sim_pf * np.float32(1e-5)
+    # Seed playoffs by total wins + Points For tiebreaker (float64 avoids float32 PF rounding)
+    ranking_key = sim_wins.astype(np.float64) + sim_pf.astype(np.float64) * 1e-5
     order = np.argsort(-ranking_key, axis=1)
 
     made_playoffs, first_round_bye, made_semis, made_finals, won_champ = _simulate_playoffs(

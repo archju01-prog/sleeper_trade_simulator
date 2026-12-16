@@ -33,6 +33,16 @@ SLOT_ORDER_PRIORITY: Dict[str, int] = {
 
 SKILL_POSITIONS: Set[str] = {"QB", "RB", "WR", "TE"}
 
+INJURED_OUT_STATUSES: Set[str] = {
+    "OUT",
+    "IR",
+    "INJURY_RESERVE",
+    "PUP",
+    "SUSPENDED",
+    "SUSPENSION",
+    "NA",
+}
+
 
 def parse_starter_slots(roster_positions: List[str]) -> List[str]:
     """Extract active starter slots from Sleeper roster_positions (ignoring BN/IR)."""
@@ -244,18 +254,24 @@ def _choose_waiver_adds(
     if pos_counts.get("WR", 0) < starter_slots.count("WR") + 1:
         need_bonus["WR"] = 250.0
 
-    scored: List[Tuple[float, str]] = []
+    healthy_scored: List[Tuple[float, str]] = []
+    fallback_scored: List[Tuple[float, str]] = []
     for w in waiver_pool:
         pid = w["player_id"]
         if pid in excluded:
             continue
         pos = w["position"]
         score = float(w["composite"]) + need_bonus.get(pos, 0.0)
-        scored.append((score, pid))
+        inj_st = str((players_master.get(pid) or {}).get("injury_status") or w.get("injury_status") or "").strip().upper()
+        if inj_st in INJURED_OUT_STATUSES:
+            fallback_scored.append((score, pid))
+        else:
+            healthy_scored.append((score, pid))
 
-    scored.sort(key=lambda item: item[0], reverse=True)
+    healthy_scored.sort(key=lambda item: item[0], reverse=True)
+    fallback_scored.sort(key=lambda item: item[0], reverse=True)
     adds: List[str] = []
-    for _, pid in scored:
+    for _, pid in healthy_scored + fallback_scored:
         adds.append(pid)
         if len(adds) >= count:
             break
